@@ -8,6 +8,7 @@ wyniki:
 """
 
 import importlib.util
+import io
 import json
 import sys
 import tempfile
@@ -529,10 +530,53 @@ class TestCliPromptEffort(unittest.TestCase):
             return prompt
         with patch.object(fg.PROVIDERS["claude_cli"], "call_api", call):
             changed = fg.FieldGenerator(config).process_note(note)
-        # "a" comes before "def" in config, so it keeps the sequential semantics
-        # and sees the old (empty) value; later fields see the new one.
-        self.assertEqual(changed, {"a": "A ", "def": "definition",
-                                   "b": "B definition", "c": "C"})
+        # "a" comes before "def" in config, so it sees the old (empty) value
+        # and is skipped instead of sent; later fields see the new one.
+        self.assertEqual(changed, {"def": "definition", "b": "B definition", "c": "C"})
+
+
+class TestAiAnswers(unittest.TestCase):
+    def setUp(self):
+        self.fg = _load("ai_generator.field_generator", "ai_generator/field_generator.py")
+
+    def test_answer_already_laid_out_in_html_keeps_its_breaks(self):
+        html = sys.modules[f"{_PKG}.common.html"]
+        self.assertEqual(html.text_to_html("one.<br><br>\ntwo."), "one.<br><br>\ntwo.")
+        self.assertEqual(html.text_to_html("one.\n\ntwo."), "one.<br><br>two.")
+
+    def test_cut_off_answer_is_a_failure(self):
+        providers = sys.modules[f"{_PKG}.ai_generator.providers"]
+        for name, body in (
+                ("openai", {"choices": [{"message": {"content": "half a sen"}, "finish_reason": "length"}]}),
+                ("anthropic", {"content": [{"type": "text", "text": "half a sen"}], "stop_reason": "max_tokens"})):
+            provider = providers.get_provider(name, {"api_key": "k", "model": "m"}, max_retries=1)
+            with patch.object(http, "urlopen", lambda request, timeout: io.BytesIO(json.dumps(body).encode())):
+                self.assertIsNone(provider.call_api("prompt"), name)
+            self.assertIn("ucięta", provider.last_error)
+
+    def test_regenerated_field_refreshes_its_dependents_only_when_it_changed(self):
+        task = lambda target, prompt, **extra: {"target": target, "provider": "openai", "prompt": prompt, **extra}
+        config = {"note_types": {"Test": {
+            # "pos" reads def but comes first: in generation order it never sees the new value.
+            "pos": task("pos", "P {{ang}}{% if def %}{{def}}{% endif %}"),
+            "def": task("def", "D {{ang}}"), "ex": task("ex", "E {{def}}"),
+            "ipa": task("ipa", "I {{ang}}"), "note": task("note", "N {{ex}}", manual_only=True)}}}
+        note = FakeNote({"ang": "cat", "pos": "n", "def": "old", "ex": "old ex", "ipa": "/k/", "note": "n"})
+        note.note_type = lambda: {"name": "Test"}
+        deps = self.fg.dependent_fields(note, config, "def")
+        self.assertEqual(deps, ["ex"])
+        for answer, expected in (("old", {"def": "old", "ex": "old ex"}),
+                                 ("new", {"def": "new", "ex": "E new"})):
+            prompts = []
+            def call(prompt):
+                prompts.append(prompt)
+                return answer if prompt.startswith("D") else prompt
+            provider = types.SimpleNamespace(model="m", last_error=None, call_api=call)
+            generator = self.fg.FieldGenerator(config)
+            with patch.object(generator, "_resolve_provider", return_value=provider):
+                generator.process_note(note, {"def", *deps}, overwrite=True, follow_up=frozenset(deps))
+            self.assertEqual({k: note[k] for k in expected}, expected)
+            self.assertEqual(len(prompts), 1 if answer == "old" else 2)
 
 
 class TestBrowserAiActions(unittest.TestCase):

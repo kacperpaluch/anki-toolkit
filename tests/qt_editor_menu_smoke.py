@@ -155,5 +155,25 @@ with patch.object(QMenu, "exec", fake_exec), patch.object(workflow, "mw", mw), \
     added.clear()
     namespace["_editor_buttons"]([], editor)
     assert added["D"][0].startswith("Pobierz wymowę: Diki ("), added["D"]
+
+    # Field right-click: "regenerate" touches only that field; its dependents are a separate item.
+    prompts = {"note_types": {"English": {
+        "pos": {"target": "pos", "provider": "openai", "prompt": "P {% if def %}{{def}}{% endif %}"},
+        "definition": {"target": "def", "provider": "openai", "prompt": "D {{ang}}"},
+        "example": {"target": "ex", "provider": "openai", "prompt": "E {{def}}"}}}}
+    regenerated = []
+    with patch.object(ai, "get_config", lambda: prompts), \
+            patch.object(ai, "_on_generate_field_editor", lambda ed, field, deps=(): regenerated.append((field, deps))):
+        for value, labels in (("old", ["Wygeneruj ponownie „def” przez AI",
+                                       "Wygeneruj ponownie „def” i zależne (ex) przez AI"]),
+                              ("", ["Wygeneruj „def” przez AI"])):
+            field_menu = QMenu()
+            field_editor = types.SimpleNamespace(
+                note=Note({"ang": "cat", "def": value, "ex": "x", "pos": "n"}), currentField=1)
+            ai._on_editor_context_menu(types.SimpleNamespace(editor=field_editor), field_menu)
+            assert texts(field_menu)[-len(labels):] == labels, texts(field_menu)
+            for action in field_menu.actions()[-len(labels):]:
+                action.trigger()
+    assert regenerated == [("def", ()), ("def", ("ex",)), ("def", ())], regenerated
 widget.close()
 print("Qt editor Toolkit menu: OK")

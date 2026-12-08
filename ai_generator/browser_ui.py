@@ -166,7 +166,7 @@ def _run_batch(browser: Browser, nids, config: dict,
             if gen.last_error:
                 details.append((note.id, "error", " · ".join(gen.errors) or gen.last_error))
             elif list(note.fields) == before[note.id]:
-                details.append((note.id, "skip", reason or (
+                details.append((note.id, "skip", reason or " · ".join(gen.skipped) or (
                     "wynik identyczny z dotychczasową treścią" if changed
                     else "zadanie nie zwróciło zmian")))
             state["done"] += 1

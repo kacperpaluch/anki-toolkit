@@ -95,6 +95,8 @@ class BaseProvider(ABC):
                 self.last_error = f"{label}: unsupported message content type: {type(content).__name__}"
                 self.logger.error(self.last_error)
                 return None
+            if choices[0].get("finish_reason") == "length":
+                return self._truncated(label)
             return text
         except (KeyError, IndexError, TypeError, ValueError) as e:
             self.last_error = f"{label} response parse error: {e}"
@@ -124,11 +126,19 @@ class BaseProvider(ABC):
                 self.last_error = f"{label}: no text block in response (stop_reason={res_data.get('stop_reason')})"
                 self.logger.error(self.last_error)
                 return None
+            if res_data.get("stop_reason") == "max_tokens":
+                return self._truncated(label)
             return text.strip()
         except (KeyError, IndexError, TypeError, ValueError) as e:
             self.last_error = f"{label} response parse error: {e}"
             self.logger.error(self.last_error)
             return None
+
+    def _truncated(self, label: str) -> None:
+        """A cut-off answer is a failure: written to the card it would look complete."""
+        self.last_error = f"{label}: odpowiedź ucięta przez limit tokenów"
+        self.logger.error(self.last_error)
+        return None
 
     @abstractmethod
     def call_api(self, prompt: str) -> Optional[str]:

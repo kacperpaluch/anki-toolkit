@@ -14,6 +14,10 @@ wymowa i nagrania oraz porządki w kolekcji. Ustawienia są w jednym oknie.
 | **Narzędzia → Anki Toolkit…** | Okno ustawień |
 | **Narzędzia → Wyczyść HTML w kolekcji…** | Czyszczenie HTML w całej kolekcji (z potwierdzeniem) |
 
+Dodatek działa w klasycznym edytorze Anki. Eksperymentalny edytor Anki 26.9 (flaga w ustawieniach
+albo **Shift** przy otwieraniu Dodaj/Edytuj) nie wywołuje hooków prawego kliku na polu i dodawania
+notatki, a menu „Toolkit ▾” nie widzi w nim notatki.
+
 Menu pokazują tylko to, co pasuje do notatki lub zaznaczenia. Po pracy na wielu
 notatkach dostajesz raport z błędami, a **Ustawienia → Diagnostyka** pozwala
 ponowić nieudane notatki.

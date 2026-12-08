@@ -106,6 +106,23 @@ Przyciski workflowów w edytorze:
       → po KAŻDYM kroku scala i odświeża edytor przed kolejnym saveNow; po ostatnim tylko zwalnia guard i pokazuje podsumowanie
 ```
 
+## Wejście i wyjście promptu — niezmienniki
+
+- `render_template(..., missing=[])` zbiera pola podstawione jako puste w gałęzi, która się
+  wyrenderowała; `process_note` takiego pola nie wysyła i dopisuje powód do `FieldGenerator.skipped`
+  (pominięcie, nie błąd — „Ponów nieudane” go nie powtarza). Edytor pokazuje `skipped` w dymku,
+  raport Browsera jako powód pominięcia.
+- Wynik idzie przez `common.text_to_html()` przed zapisem: `**x**` → `<b>`, `\n` → `<br>`, chyba że
+  odpowiedź już ma `<br>`/bloki (inaczej `<br><br>\n` z promptu dałoby potrójny odstęp i zepsuło
+  separator TTS).
+- `finish_reason == "length"` (Chat Completions) i `stop_reason == "max_tokens"` (Messages) =
+  `None` z `last_error` „ucięta” → działa fallback; ucięty tekst nie trafia do pola.
+- PPM „Wygeneruj ponownie” w edytorze zmienia tylko to pole. Osobna pozycja „… i zależne” dokłada
+  `dependent_fields()` (automatyczne pola **po nim** w kolejności konfiguracji, czytające je
+  przechodnio, bez `manual_only`) jako `follow_up`: generują się
+  tylko, gdy któreś ich wejście dostało w tym przebiegu inną wartość (`updated`). Browser tego
+  nie robi — tam pola wybiera się jawnie w oknie.
+
 ## PPM Browsera i raport — niezmienniki
 
 - Root `_context()` wczytuje raz na głównym wątku po jednej notatce na parę

@@ -5,7 +5,7 @@ from aqt.qt import QAction, QMenu
 from aqt import gui_hooks
 
 from ._generator import get_config
-from .field_generator import FieldGenerator, iter_note_fields
+from .field_generator import FieldGenerator, dependent_fields, iter_note_fields
 from ..common.editor_operation import (
     active_editor_operation,
     begin_editor_operation,
@@ -17,7 +17,8 @@ from ..common.editor_operation import (
 
 
 def _run_editor_generation(editor: Editor, label: str, only_fields=None,
-                           overwrite: bool = False, empty_msg: str = ""):
+                           overwrite: bool = False, empty_msg: str = "",
+                           follow_up: frozenset = frozenset()):
     """Generate AI fields for the editor's note.
 
     The worker runs on a detached copy of the note (process_note writes results
@@ -56,7 +57,7 @@ def _run_editor_generation(editor: Editor, label: str, only_fields=None,
 
         def task():
             return gen.process_note(clone, only_fields=only_fields,
-                                    overwrite=overwrite)
+                                    overwrite=overwrite, follow_up=follow_up)
 
         def on_done(fut):
             try:
@@ -70,6 +71,8 @@ def _run_editor_generation(editor: Editor, label: str, only_fields=None,
                 finish_editor_operation(editor, token)
                 if gen.last_error:
                     tooltip(f"Błąd generowania AI: {gen.last_error}", period=8000)
+                elif gen.skipped:
+                    tooltip("AI: " + " · ".join(gen.skipped), period=8000)
                 else:
                     tooltip(empty_msg or "Brak pól do wygenerowania.", period=5000)
                 return
@@ -77,7 +80,7 @@ def _run_editor_generation(editor: Editor, label: str, only_fields=None,
             def apply():
                 try:
                     skipped = merge_editor_note(editor, note, clone, before)
-                    _report(len(ai_results), skipped, gen.last_error)
+                    _report(len(ai_results), skipped, gen.last_error, gen.skipped)
                 except Exception as e:
                     tooltip(f"AI: nie zapisano wyniku — {e}", period=8000)
                 finally:
@@ -105,14 +108,15 @@ def _run_editor_generation(editor: Editor, label: str, only_fields=None,
         raise
 
 
-def _report(filled: int, skipped: list, error) -> None:
+def _report(filled: int, skipped: list, error, notes=()) -> None:
     """One tooltip covering partial failure — a field that errored while
     another succeeded used to be reported as a clean success."""
-    if not skipped and not error:
+    if not skipped and not error and not notes:
         return
     parts = [f"AI: wygenerowano {filled}"]
     if skipped:
         parts.append("pominięto pola zmienione w trakcie: " + ", ".join(skipped))
+    parts += notes
     if error:
         parts.append(f"błąd: {error}")
     tooltip(" · ".join(parts), period=8000)
@@ -122,13 +126,18 @@ def _on_generate_editor(editor: Editor):
     _run_editor_generation(editor, "generowanie AI")
 
 
-def _on_generate_field_editor(editor: Editor, field_name: str):
-    """Generate a single AI field for the current editor note (overwrites)."""
+def _on_generate_field_editor(editor: Editor, field_name: str, dependents=()):
+    """Generate a single AI field for the current editor note (overwrites).
+
+    `dependents` are regenerated after it, but only if its value changed —
+    otherwise they would keep content built from the old one.
+    """
     _run_editor_generation(
         editor,
         f"generowanie AI pola „{field_name}”",
-        only_fields={field_name},
+        only_fields={field_name, *dependents},
         overwrite=True,
+        follow_up=frozenset(dependents),
         empty_msg=f'Pole „{field_name}” nie ma skonfigurowanego promptu '
                   f'dla tego typu notatki.',
     )
@@ -176,16 +185,21 @@ def _on_editor_context_menu(editor_webview, menu: QMenu) -> None:
         return
 
     menu.addSeparator()
+    entries = [(f'Wygeneruj „{field_name}” przez AI', ())]
     if note[field_name].strip():
-        label = f'Wygeneruj ponownie „{field_name}” przez AI'
-    else:
-        label = f'Wygeneruj „{field_name}” przez AI'
-    action = QAction(label, menu)
-    action.triggered.connect(
-        lambda _checked=False, ed=editor, fn=field_name:
-            _on_generate_field_editor(ed, fn)
-    )
-    menu.addAction(action)
+        entries = [(f'Wygeneruj ponownie „{field_name}” przez AI', ())]
+        # Refreshing the fields that read it is a separate, explicit choice.
+        dependents = tuple(dependent_fields(note, get_config(), field_name))
+        if dependents:
+            entries.append((f'Wygeneruj ponownie „{field_name}” i zależne '
+                            f'({", ".join(dependents)}) przez AI', dependents))
+    for label, deps in entries:
+        action = QAction(label, menu)
+        action.triggered.connect(
+            lambda _checked=False, ed=editor, fn=field_name, deps=deps:
+                _on_generate_field_editor(ed, fn, deps)
+        )
+        menu.addAction(action)
 
 
 def workflow_actions(editor: Editor) -> list:

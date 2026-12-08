@@ -9,7 +9,7 @@ from typing import Dict, Optional
 
 from anki.notes import Note
 
-from ..common import clean_html_normalized, safe_str
+from ..common import clean_html_normalized, safe_str, text_to_html, unique
 
 from .template_engine import referenced_fields, render_template
 from .providers import get_provider, BaseProvider, PROVIDERS
@@ -51,6 +51,25 @@ def iter_note_fields(note: Note, config: dict,
         if not overwrite and note[target_field].strip():
             continue
         yield field_cfg, target_field
+
+
+def dependent_fields(note: Note, config: dict, field: str) -> list:
+    """Automatic fields after `field` whose prompts read it, directly or through each other.
+
+    In generation order; a field listed earlier never sees its new value. Manual-only
+    fields stay out — they run only on request.
+    """
+    dependents: list = []
+    reads = {field}
+    after = False
+    for field_cfg, target in iter_note_fields(note, config, set(note.keys()), overwrite=True):
+        if target == field:
+            after = True
+        elif (after and target not in reads and not field_cfg.get("manual_only") and field_cfg.get("provider")
+                and referenced_fields(safe_str(field_cfg.get("prompt", ""))) & reads):
+            dependents.append(target)
+            reads.add(target)
+    return dependents
 
 
 class RateLimiter:
@@ -171,6 +190,7 @@ class FieldGenerator:
         self._providers: Dict[tuple, Optional[BaseProvider]] = {}
         self.last_error: Optional[str] = None
         self.errors: list[str] = []
+        self.skipped: list[str] = []  # fields left alone on purpose, e.g. empty input
 
     def _resolve_provider(self, provider_name: str,
                           requested_model: str = "",
@@ -256,7 +276,8 @@ class FieldGenerator:
 
     def process_note(self, note: Note,
                      only_fields: Optional[set] = None,
-                     overwrite: bool = False) -> dict[str, str]:
+                     overwrite: bool = False,
+                     follow_up: frozenset = frozenset()) -> dict[str, str]:
         """Fill empty fields in note according to config.
 
         Returns a dict of {field_name: generated_value} for each field that was filled.
@@ -270,9 +291,16 @@ class FieldGenerator:
         Fields run in waves: a field waits only for earlier fields its prompt
         references, the rest of a wave runs in parallel (up to
         `parallel_requests`). Results reach the note on the calling thread.
+
+        A field whose rendered prompt substitutes an empty field is skipped
+        (`skipped`), not sent: the answer would be a guess that "fill empty
+        fields" never replaces. Optional inputs go inside `{% if field %}`.
+        follow_up: fields generated only when a field they read changed in
+        this run — the dependents of a regenerated field.
         """
         self.last_error = None
         self.errors = []
+        self.skipped = []
         changed: dict[str, str] = {}
         fields_map = {fld: clean_html_normalized(note[fld]) for fld in note.keys()}
         workers = max(1, int(self._config.get("parallel_requests", 3) or 1))
@@ -281,6 +309,7 @@ class FieldGenerator:
         ))
 
         failed: set = set()
+        updated: set = set()  # fields whose value really changed — inputs of follow-ups
         while pending:
             wave, rest, waiting = [], [], set()
             for field_cfg, target_field in pending:
@@ -289,16 +318,27 @@ class FieldGenerator:
                     # Its input was not generated: an empty {{field}} would buy
                     # a wrong answer that "fill empty fields" never replaces.
                     failed.add(target_field)
-                    self.last_error = (f"Pole '{target_field}': pominięto, bo nie wygenerowano "
-                                       f"pola {', '.join(sorted(refs & failed))}.")
-                    self.errors.append(self.last_error)
+                    if target_field not in follow_up:  # a follow-up just stays as it was
+                        self.last_error = (f"Pole '{target_field}': pominięto, bo nie wygenerowano "
+                                           f"pola {', '.join(sorted(refs & failed))}.")
+                        self.errors.append(self.last_error)
                     continue
-                (rest if refs & waiting else wave).append((field_cfg, target_field))
+                if refs & waiting:
+                    rest.append((field_cfg, target_field))
+                elif target_field not in follow_up or refs & updated:
+                    wave.append((field_cfg, target_field))
                 waiting.add(target_field)
             pending = rest
 
-            jobs = [(cfg, target, render_template(safe_str(cfg.get("prompt", "")), fields_map))
-                    for cfg, target in wave]
+            jobs = []
+            for cfg, target in wave:
+                missing: list = []
+                prompt = render_template(safe_str(cfg.get("prompt", "")), fields_map, missing=missing)
+                if missing:
+                    self.skipped.append(f"Pole '{target}': pominięto, bo pole "
+                                        f"{', '.join(unique(missing))} jest puste.")
+                    continue
+                jobs.append((cfg, target, prompt))
             if len(jobs) <= 1 or workers == 1:  # 0 jobs: the whole wave was skipped
                 results = [self._generate_field(*job) for job in jobs]
             else:
@@ -310,6 +350,9 @@ class FieldGenerator:
 
             for (_, target_field, _), (result, error) in zip(jobs, results):
                 if result:
+                    result = text_to_html(result)
+                    if result != note[target_field]:
+                        updated.add(target_field)
                     note[target_field] = result
                     fields_map[target_field] = clean_html_normalized(result)  # for dependent fields
                     changed[target_field] = result

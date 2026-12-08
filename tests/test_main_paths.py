@@ -19,7 +19,7 @@ dict_service = _load("dictionary.dictionary_service", "dictionary/dictionary_ser
 service = _load("dictionary.service", "dictionary/service.py")
 tts_api = _load("tts.api", "tts/api.py")
 tts_config = _load("tts.config", "tts/config.py")
-_load("ai_generator.field_generator", "ai_generator/field_generator.py")
+fg = _load("ai_generator.field_generator", "ai_generator/field_generator.py")
 import sys
 providers = sys.modules[f"{_PKG}.ai_generator.providers"]
 
@@ -186,6 +186,35 @@ class PaidRequestTests(unittest.TestCase):
                 tts_api.generate_audio("hi", config, voice)
         self.assertEqual(len(network.requests), 1)
         self.assertNotIn("voice", network.body())
+
+
+class AiFieldTests(unittest.TestCase):
+    CONFIG = {"max_retries": 1, "providers": {"openai": {"api_key": "sk-test", "model": "gpt-4o"}},
+              "note_types": {"angielski": {"def": {
+                  "target": "def", "provider": "openai",
+                  "prompt": "EN: {{ang}} PL: {{pol}}{% if hint %} ({{hint}}){% endif %}"}}}}
+
+    def generate(self, fields, answer="a plan"):
+        note = FakeNote(fields)
+        note.note_type = lambda: {"name": "angielski"}
+        network = Network({"https://api.openai.com/": json.dumps({"choices": [
+            {"message": {"content": answer}, "finish_reason": "stop"}]}).encode()})
+        generator = fg.FieldGenerator(self.CONFIG)
+        with patch.object(http, "urlopen", network):
+            generator.process_note(note)
+        return note, network, generator
+
+    def test_answer_lands_in_the_field_as_html(self):
+        note, network, _gen = self.generate(
+            {"ang": "schedule", "pol": "<b>harmonogram</b>", "hint": "", "def": ""},
+            answer="to **plan** events\nin advance")
+        self.assertEqual(network.body()["messages"][0]["content"], "EN: schedule PL: harmonogram")
+        self.assertEqual(note["def"], "to <b>plan</b> events<br>in advance")
+
+    def test_empty_input_field_is_not_sent(self):
+        note, network, gen = self.generate({"ang": "schedule", "pol": "<br>", "hint": "", "def": ""})
+        self.assertEqual((network.requests, note["def"], gen.errors), ([], "", []))
+        self.assertIn("pol", gen.skipped[0])
 
 
 if __name__ == "__main__":

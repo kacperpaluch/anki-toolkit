@@ -63,22 +63,30 @@ def template_structure_problems(template: str) -> List[str]:
     return list(dict.fromkeys(problems))
 
 
-def render_template(template: str, fields: Dict[str, str], _depth: int = 0) -> str:
-    """Render a template string by substituting fields and evaluating conditionals."""
+def render_template(template: str, fields: Dict[str, str], _depth: int = 0,
+                    missing: List[str] | None = None) -> str:
+    """Render a template string by substituting fields and evaluating conditionals.
+
+    `missing` collects fields substituted empty in the branch that rendered —
+    a `{{field}}` guarded by `{% if field %}` never lands there.
+    """
     if _depth > MAX_DEPTH:
         return template
 
     def replace(match):
         if match.group(4) is not None:
-            return fields.get(match.group(4).strip(), match.group(0))
+            name = match.group(4).strip()
+            if name in fields and not fields[name].strip() and missing is not None:
+                missing.append(name)
+            return fields.get(name, match.group(0))
         field_name = match.group(1).strip()
         if_content = match.group(2)
         else_content = match.group(3) if match.group(3) else ""
 
         if fields.get(field_name) and fields.get(field_name).strip():
-            return render_template(if_content, fields, _depth + 1)
+            return render_template(if_content, fields, _depth + 1, missing)
         else:
-            return render_template(else_content, fields, _depth + 1)
+            return render_template(else_content, fields, _depth + 1, missing)
 
     # One pass: a substituted field value is never scanned for {{...}} again.
     return _TOKEN_PATTERN.sub(replace, template)

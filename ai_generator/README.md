@@ -9,7 +9,14 @@ modele domyślne i limity dostawców w **Ustawienia → Konta i klucze**.
 **Edytor → Toolkit ▾**
 - **Uzupełnij puste pola AI** wypełnia puste pola, które mają prompt. Pomija pola „Tylko na żądanie”.
 - Prawy klik na polu z promptem → **Wygeneruj `pole` przez AI** (puste) albo **Wygeneruj ponownie** (nadpisuje).
+  **Wygeneruj ponownie** zmienia tylko to pole. Gdy późniejsze pola automatyczne czytają je w prompcie,
+  jest też **Wygeneruj ponownie „def” i zależne (przyklad, IPA)**: odświeża je, ale tylko gdy pole
+  dostało inną treść. Pola wcześniejsze na liście i „Tylko na żądanie” zostają.
 - Sekwencje pasujące do notatki. Własny przycisk dostają przez **Toolkit ▾ → Przypnij do paska**.
+
+Odpowiedź modelu trafia do pola jako HTML: `**słowo**` → `<b>słowo</b>`, a nowe linie → `<br>`
+(Anki pokazuje gołą nową linię jako spację). Odpowiedź, która już zawiera `<br>` lub bloki HTML,
+zostaje bez zmian. Odpowiedź uciętą przez limit tokenów dodatek traktuje jak błąd i próbuje modelu zapasowego.
 
 Generowanie działa w tle na kopii notatki. Jeśli w tym czasie zmienisz jakieś
 pole, wynik jest pomijany (mógł powstać ze starych danych), a dymek mówi, które pola
@@ -65,6 +72,10 @@ Składnia promptu:
 | `{{ang}}` | Wartość pola `ang` (bez HTML) |
 | `{% if def %}…{% endif %}` | Blok tylko gdy pole `def` nie jest puste |
 | `{% if def %}…{% else %}…{% endif %}` | Wariant z alternatywą |
+
+Pole użyte jako `{{pole}}` musi mieć treść: jeśli jest puste, prompt nie jest wysyłany, a pole
+zostaje pominięte (dymek i raport podają, którego pola brakuje). Liczy się tylko gałąź `{% if %}`,
+która faktycznie się wyrenderuje, więc pole opcjonalne owiń w `{% if pole %}…{% endif %}`.
 
 Prompt może użyć wyniku wcześniejszego zadania (`{{def}}`). Pole czeka tylko na
 pola, których używa; pozostałe generują się równolegle. Zagnieżdżone `{% if %}`
